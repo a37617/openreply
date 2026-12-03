@@ -1,10 +1,15 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { prisma } from "@/lib/db/client";
 import {
   parseCommentEvents,
   verifyWebhookSignature,
 } from "@/lib/meta/webhook";
 import { processInstagramWebhook } from "@/lib/queue/process-webhook";
+import { drainQueue } from "@/lib/queue/serverless-drain";
+
+// Serverless mode: after answering Meta, drain the DM queue for a short while
+// so the reply goes out right away without an always-on worker.
+export const maxDuration = 60;
 
 
 export async function GET(request: NextRequest) {
@@ -63,6 +68,15 @@ export async function POST(request: NextRequest) {
 
   try {
     await processInstagramWebhook({ payload: payload as Parameters<typeof parseCommentEvents>[0], provider: 'META' });
+    if (process.env.SERVERLESS_WORKER === "true") {
+      after(async () => {
+        try {
+          await drainQueue({ durationMs: 45_000 });
+        } catch (error) {
+          console.error("[Webhook] Serverless drain failed:", error);
+        }
+      });
+    }
     return NextResponse.json({ success: true });
   } catch {
     return NextResponse.json({ success: false, error: 'Webhook processing failed' }, { status: 500 });
